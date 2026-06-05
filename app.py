@@ -1,761 +1,615 @@
-# -*- coding: utf-8 -*-
-"""
-Eksplorator korelacji: ekonomia × teksty piosenek Billboard 1960–2019
 
-Uruchomienie lokalnie:
-    streamlit run app.py
-
-Dane wejściowe:
-1. Excel z wynikami korelacji, np. wielki_skan_korelacji_wszystko_ze_wszystkim.xlsx
-2. Opcjonalnie CSV z danymi rocznymi do trendów, generowany przez export_dane_do_apki.py
-"""
-
-import io
 import os
-import re
-import textwrap
-from typing import Dict, List, Optional, Tuple
-
 import numpy as np
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
-
-# ------------------------------------------------------------
-# KONFIGURACJA STRONY
-# ------------------------------------------------------------
+import plotly.graph_objects as go
+import plotly.express as px
 
 st.set_page_config(
-    page_title="Eksplorator korelacji Billboard",
-    page_icon="📊",
+    page_title="Trendy Billboard 1960–2019",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="expanded"
 )
 
-# ------------------------------------------------------------
-# STAŁE I SŁOWNIKI
-# ------------------------------------------------------------
+# =========================================================
+# ŚCIEŻKI DO PLIKÓW W REPOZYTORIUM
+# =========================================================
 
-WYMAGANE_KOLUMNY_KORELACJI = [
-    "poziom",
-    "zakres_bazy",
-    "grupa_ekonomiczna",
-    "gatunek",
-    "dekada",
-    "zmienna_ekonomiczna",
-    "zmienna_tekstowa",
-    "n_lat",
-    "pearson_r",
-    "pearson_p_fdr",
-    "pearson_istotne_fdr_0_05",
-    "spearman_rho",
-    "spearman_p_fdr",
-    "spearman_istotne_fdr_0_05",
-    "ten_sam_kierunek",
-    "abs_pearson",
-    "abs_spearman",
-]
+PLIK_KORELACJE = "example_data/wielki_skan_korelacji_wszystko_ze_wszystkim.xlsx"
+PLIK_TRENDY = "example_data/dane_roczne_do_apki_streamlit.csv"
+PLIK_TIMELINE = "timeline_usa_1960_2019.csv"
 
-ETYKIETY_ZMIENNYCH = {
-    # ekonomia — cała populacja
-    "bezrobocie_proc": "bezrobocie",
-    "ubóstwo_proc": "ubóstwo",
-    "realny_pkb_per_capita": "realny PKB per capita",
-    "oczekiwana_długość_życia": "oczekiwana długość życia",
-    "umieralność_niemowląt": "umieralność niemowląt",
-    "dzietność": "dzietność",
-    "populacja_miejska_proc": "udział populacji miejskiej",
-    # ekonomia — biali
-    "bezrobocie_white": "bezrobocie — biała populacja",
-    "ubóstwo_white": "ubóstwo — biała populacja",
-    "długość_życia_white": "długość życia — biała populacja",
-    "umieralność_niemowląt_white": "umieralność niemowląt — biała populacja",
-    # ekonomia — czarni
-    "bezrobocie_black": "bezrobocie — czarna populacja",
-    "ubóstwo_black": "ubóstwo — czarna populacja",
-    "długość_życia_black": "długość życia — czarna populacja",
-    "umieralność_niemowląt_black": "umieralność niemowląt — czarna populacja",
-    # różnice rasowe
-    "bezrobocie_różnica_black_minus_white": "różnica bezrobocia Black–White",
-    "ubóstwo_różnica_black_minus_white": "różnica ubóstwa Black–White",
-    "długość_życia_różnica_white_minus_black": "różnica długości życia White–Black",
-    "umieralność_niemowląt_różnica_black_minus_white": "różnica umieralności niemowląt Black–White",
-    # VADER
-    "vader_wynik": "ogólny sentyment VADER",
-    "vader_negatywny": "negatywny sentyment VADER",
-    "vader_neutralny": "neutralny sentyment VADER",
-    "vader_pozytywny": "pozytywny sentyment VADER",
-    # NRC
-    "nrc_pozytywne_udzial": "udział słów pozytywnych NRC",
-    "nrc_negatywne_udzial": "udział słów negatywnych NRC",
-    "nrc_radość_udzial": "udział słów radości NRC",
-    "nrc_smutek_udzial": "udział słów smutku NRC",
-    "nrc_strach_udzial": "udział słów strachu NRC",
-    "nrc_złość_udzial": "udział słów złości NRC",
-    "nrc_wstręt_udzial": "udział słów wstrętu NRC",
-    "nrc_zaskoczenie_udzial": "udział słów zaskoczenia NRC",
-    "nrc_zaufanie_udzial": "udział słów zaufania NRC",
-    "nrc_oczekiwanie_udzial": "udział słów oczekiwania NRC",
-    # Empath
-    "empath_pieniądze": "temat pieniędzy",
-    "empath_praca": "temat pracy",
-    "empath_biznes": "temat biznesu",
-    "empath_przemoc": "temat przemocy",
-    "empath_śmierć": "temat śmierci",
-    "empath_miłość": "temat miłości",
-    "empath_osiągnięcia": "temat osiągnięć",
-    "empath_smutek": "temat smutku",
-    "empath_radość": "temat radości",
-    "empath_strach": "temat strachu",
-    "empath_złość": "temat złości",
-    "empath_wojna": "temat wojny",
-    "empath_zdrowie": "temat zdrowia",
-    "empath_muzyka": "temat muzyki",
-    # słownik historyczny
-    "hist_narkotyki_przestepczosc_i_war_on_drugs_obecne": "narkotyki, przestępczość i War on Drugs",
-    "hist_bieda_praca_nierownosci_i_bezrobocie_obecne": "bieda, praca, nierówności i bezrobocie",
-    "hist_miasto_getto_i_ulica_obecne": "miasto, getto i ulica",
-    "hist_policja_wiezienie_i_kontrola_panstwa_obecne": "policja, więzienie i kontrola państwa",
-    "hist_ruch_praw_obywatelskich_rasa_i_black_power_obecne": "prawa obywatelskie, rasa i Black Power",
-    "hist_wojna_wojsko_pobor_i_zimna_wojna_obecne": "wojna, wojsko, pobór i zimna wojna",
-    "hist_protest_bunt_i_ruchy_spoleczne_obecne": "protest, bunt i ruchy społeczne",
-    "hist_9_11_terroryzm_i_war_on_terror_obecne": "9/11, terroryzm i War on Terror",
-    "hist_feminizm_i_role_plciowe_obecne": "feminizm i role płciowe",
-}
-
-KONTEKST_DEKAD = pd.DataFrame(
-    [
-        {
-            "dekada": "1960s",
-            "kontekst_historyczny": "Ruch praw obywatelskich, protesty społeczne, wojna w Wietnamie, kontrkultura.",
-            "kontekst_muzyczny": "Motown, soul, folk protest song, rock i silna rola muzyki jako komentarza społecznego.",
-        },
-        {
-            "dekada": "1970s",
-            "kontekst_historyczny": "Stagflacja, kryzys naftowy, skutki wojny w Wietnamie, napięcia społeczne i miejskie.",
-            "kontekst_muzyczny": "Disco, funk, soul, singer-songwriterzy, rozwój tematów miejskich i społecznych.",
-        },
-        {
-            "dekada": "1980s",
-            "kontekst_historyczny": "Reaganomics, War on Drugs, wzrost nierówności, debaty o przestępczości i polityce miejskiej.",
-            "kontekst_muzyczny": "MTV, pop, rock, R&B oraz początki komercyjnej widoczności hip-hopu.",
-        },
-        {
-            "dekada": "1990s",
-            "kontekst_historyczny": "Mainstreamizacja hip-hopu, debaty o przestępczości, welfare reform, napięcia rasowe i miejskie.",
-            "kontekst_muzyczny": "Hip-hop i R&B wchodzą do mainstreamu; silniejsze narracje ulicy, statusu, pieniędzy i przemocy.",
-        },
-        {
-            "dekada": "2000s",
-            "kontekst_historyczny": "9/11, War on Terror, cyfryzacja, kryzys finansowy 2008, zmiany rynku muzycznego.",
-            "kontekst_muzyczny": "Dominacja popu, R&B, hip-hopu i cyfrowej dystrybucji; zmiana języka hitów.",
-        },
-        {
-            "dekada": "2010s",
-            "kontekst_historyczny": "Streaming, Black Lives Matter, skutki kryzysu 2008, wzrost widoczności nierówności społecznych.",
-            "kontekst_muzyczny": "Trap i hip-hop silnie wpływają na mainstream; wzrost tematów tożsamości, statusu i konfliktów społecznych.",
-        },
-    ]
-)
-
-# ------------------------------------------------------------
+# =========================================================
 # FUNKCJE POMOCNICZE
-# ------------------------------------------------------------
+# =========================================================
 
-
-def etykieta_zmiennej(zmienna: str) -> str:
-    return ETYKIETY_ZMIENNYCH.get(str(zmienna), str(zmienna).replace("_", " "))
-
-
-def typ_zmiennej_tekstowej(zmienna: str) -> str:
-    z = str(zmienna)
-    if z.startswith("vader"):
+def typ_zmiennej_tekstowej(kolumna: str) -> str:
+    k = str(kolumna)
+    if k.startswith("vader"):
         return "VADER"
-    if z.startswith("nrc"):
+    if k.startswith("nrc"):
         return "NRC"
-    if z.startswith("empath"):
+    if k.startswith("empath"):
         return "Empath"
-    if z.startswith("hist"):
-        return "słownik historyczny"
-    return "inne"
+    if k.startswith("hist"):
+        return "Słownik historyczny"
+    return "Inne"
 
-
-def typ_zmiennej_ekonomicznej(zmienna: str) -> str:
-    z = str(zmienna).lower()
-    if "bezroboc" in z:
-        return "bezrobocie"
-    if "ubóst" in z or "ubost" in z or "poverty" in z:
-        return "ubóstwo"
-    if "pkb" in z or "gdp" in z:
+def typ_zmiennej_ekonomicznej(kolumna: str) -> str:
+    k = str(kolumna).lower()
+    if "bezroboc" in k:
+        return "Bezrobocie"
+    if "ubóst" in k or "ubost" in k or "poverty" in k:
+        return "Ubóstwo"
+    if "pkb" in k or "gdp" in k:
         return "PKB"
-    if "długość" in z or "dlugosc" in z or "life" in z:
-        return "długość życia"
-    if "niemowl" in z or "infant" in z:
-        return "umieralność niemowląt"
-    if "miejska" in z or "urban" in z:
-        return "urbanizacja"
-    if "dziet" in z or "fertility" in z:
-        return "dzietność"
-    if "różnica" in z or "roznica" in z or "minus" in z:
-        return "różnice rasowe"
-    return "inne"
+    if "długość" in k or "dlugosc" in k or "life" in k:
+        return "Długość życia"
+    if "niemowl" in k or "infant" in k:
+        return "Umieralność niemowląt"
+    if "miejska" in k or "urban" in k:
+        return "Urbanizacja"
+    if "różnica" in k or "roznica" in k or "minus" in k:
+        return "Różnice rasowe"
+    return "Inne"
 
+def ladna_nazwa(kolumna: str) -> str:
+    mapa = {
+        "rok": "rok",
+        "realny_pkb_per_capita": "realny PKB per capita",
+        "populacja_miejska_proc": "udział populacji miejskiej",
+        "oczekiwana_długość_życia": "oczekiwana długość życia",
+        "umieralność_niemowląt": "umieralność niemowląt",
+        "bezrobocie_proc": "bezrobocie",
+        "ubóstwo_proc": "ubóstwo",
 
-def klasyfikuj_sile(r: float) -> str:
-    if pd.isna(r):
-        return "brak danych"
-    r_abs = abs(float(r))
-    if r_abs >= 0.70:
-        return "bardzo silna"
-    if r_abs >= 0.50:
-        return "silna"
-    if r_abs >= 0.30:
-        return "umiarkowana"
-    if r_abs >= 0.10:
-        return "słaba"
-    return "bardzo słaba"
+        "bezrobocie_white": "bezrobocie — biała populacja",
+        "bezrobocie_black": "bezrobocie — czarna populacja",
+        "ubóstwo_white": "ubóstwo — biała populacja",
+        "ubóstwo_black": "ubóstwo — czarna populacja",
+        "długość_życia_white": "długość życia — biała populacja",
+        "długość_życia_black": "długość życia — czarna populacja",
+        "umieralność_niemowląt_white": "umieralność niemowląt — biała populacja",
+        "umieralność_niemowląt_black": "umieralność niemowląt — czarna populacja",
 
+        "vader_wynik": "ogólny sentyment VADER",
+        "vader_negatywny": "negatywny sentyment VADER",
+        "vader_pozytywny": "pozytywny sentyment VADER",
+        "vader_neutralny": "neutralny sentyment VADER",
 
-def formatuj_p(p: float) -> str:
-    if pd.isna(p):
-        return "brak danych"
-    if p < 0.001:
-        return "< 0.001"
-    return f"{p:.4f}"
+        "nrc_radość_udzial": "NRC: radość",
+        "nrc_pozytywne_udzial": "NRC: słowa pozytywne",
+        "nrc_negatywne_udzial": "NRC: słowa negatywne",
+        "nrc_smutek_udzial": "NRC: smutek",
+        "nrc_strach_udzial": "NRC: strach",
+        "nrc_złość_udzial": "NRC: złość",
+        "nrc_wstręt_udzial": "NRC: wstręt",
 
+        "empath_pieniądze": "Empath: pieniądze",
+        "empath_praca": "Empath: praca",
+        "empath_przemoc": "Empath: przemoc",
+        "empath_miłość": "Empath: miłość",
+        "empath_śmierć": "Empath: śmierć",
+        "empath_smutek": "Empath: smutek",
+        "empath_złość": "Empath: złość",
+        "empath_strach": "Empath: strach",
 
-def z_score(series: pd.Series) -> pd.Series:
-    s = pd.to_numeric(series, errors="coerce")
+        "hist_narkotyki_przestepczosc_i_war_on_drugs_obecne": "słownik: narkotyki, przestępczość i War on Drugs",
+        "hist_bieda_praca_nierownosci_i_bezrobocie_obecne": "słownik: bieda, praca, nierówności i bezrobocie",
+        "hist_miasto_getto_i_ulica_obecne": "słownik: miasto, getto i ulica",
+        "hist_policja_wiezienie_i_kontrola_panstwa_obecne": "słownik: policja, więzienie i kontrola państwa",
+    }
+    return mapa.get(str(kolumna), str(kolumna).replace("_", " "))
+
+def z_score(s: pd.Series) -> pd.Series:
+    s = pd.to_numeric(s, errors="coerce")
     std = s.std()
     if pd.isna(std) or std == 0:
         return s * 0
     return (s - s.mean()) / std
 
+def formatuj_p(p):
+    try:
+        if pd.isna(p):
+            return "brak danych"
+        if p < 0.001:
+            return "< 0.001"
+        return f"{p:.4f}"
+    except Exception:
+        return "brak danych"
 
-def normalizuj_bool(series: pd.Series) -> pd.Series:
-    if series.dtype == bool:
-        return series
-    return series.astype(str).str.upper().isin(["TRUE", "1", "TAK", "YES"])
+def opis_korelacji(row):
+    if row is None:
+        return {
+            "status": "Brak wyniku korelacji dla tej kombinacji",
+            "typ": "brak",
+            "opis": "Możesz obejrzeć trend, ale aplikacja nie znalazła statystyk dla tej dokładnej pary zmiennych i filtrów."
+        }
 
+    pearson_true = bool(row.get("pearson_istotne_fdr_0_05", False))
+    spearman_true = bool(row.get("spearman_istotne_fdr_0_05", False))
+    same_dir = bool(row.get("ten_sam_kierunek", False))
 
-def przygotuj_korelacje(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
+    pearson_r = row.get("pearson_r", np.nan)
+    spearman_rho = row.get("spearman_rho", np.nan)
+
+    try:
+        silny_pearson = abs(float(pearson_r)) >= 0.50
+    except Exception:
+        silny_pearson = False
+
+    try:
+        silny_spearman = abs(float(spearman_rho)) >= 0.50
+    except Exception:
+        silny_spearman = False
+
+    poziom = str(row.get("poziom", ""))
+
+    mocne = []
+    ograniczenia = []
+
+    if pearson_true:
+        mocne.append("Pearson jest istotny po korekcie FDR")
+    else:
+        ograniczenia.append("Pearson nie jest istotny po korekcie FDR")
+
+    if spearman_true:
+        mocne.append("Spearman jest istotny po korekcie FDR")
+    else:
+        ograniczenia.append("Spearman nie jest istotny po korekcie FDR")
+
+    if same_dir:
+        mocne.append("obie metody pokazują ten sam kierunek zależności")
+    else:
+        ograniczenia.append("Pearson i Spearman nie pokazują tego samego kierunku")
+
+    if silny_pearson and silny_spearman:
+        mocne.append("obie korelacje są silne lub bardzo silne")
+    else:
+        ograniczenia.append("co najmniej jedna korelacja jest słabsza niż 0.50")
+
+    if poziom == "per_dekada":
+        ograniczenia.append("wynik per dekada jest eksploracyjny, bo ma mniej punktów czasowych")
+
+    if pearson_true and spearman_true and same_dir and silny_pearson and silny_spearman and poziom != "per_dekada":
+        status = "Porównanie jest statystycznie mocne"
+        typ = "dobry"
+    elif (pearson_true or spearman_true) and same_dir and (silny_pearson or silny_spearman):
+        status = "Porównanie jest możliwe, ale ostrożne"
+        typ = "sredni"
+    else:
+        status = "Porównanie jest słabe jako podstawa wniosku"
+        typ = "slaby"
+
+    opis = ""
+    if mocne:
+        opis += "Mocne strony: " + "; ".join(mocne) + ". "
+    if ograniczenia:
+        opis += "Ograniczenia: " + "; ".join(ograniczenia) + ". "
+    opis += "Korelacja pokazuje współzmienność trendów, nie zależność przyczynową."
+
+    return {"status": status, "typ": typ, "opis": opis}
+
+def dekada_z_roku(rok):
+    rok = int(rok)
+    return f"{(rok // 10) * 10}s"
+
+# =========================================================
+# WCZYTYWANIE PLIKÓW Z REPO
+# =========================================================
+
+@st.cache_data(show_spinner=False)
+def wczytaj_korelacje():
+    if not os.path.exists(PLIK_KORELACJE):
+        return pd.DataFrame()
+
+    xls = pd.ExcelFile(PLIK_KORELACJE)
+
+    preferowane = [
+        "final_2x_true_silne",
+        "2x_true_silne",
+        "calosc_okresu",
+        "wszystkie_korelacje"
+    ]
+
+    sheet = None
+    for s in preferowane:
+        if s in xls.sheet_names:
+            sheet = s
+            break
+
+    if sheet is None:
+        sheet = xls.sheet_names[0]
+
+    df = pd.read_excel(xls, sheet_name=sheet)
     df.columns = df.columns.astype(str).str.strip()
 
-    for col in WYMAGANE_KOLUMNY_KORELACJI:
-        if col not in df.columns:
-            # brakujące kolumny nie zawsze blokują aplikację, ale ważne statusy tak
-            if col in ["pearson_istotne_fdr_0_05", "spearman_istotne_fdr_0_05", "ten_sam_kierunek"]:
-                df[col] = False
-            else:
-                df[col] = np.nan
+    if "typ_tekstu" not in df.columns and "zmienna_tekstowa" in df.columns:
+        df["typ_tekstu"] = df["zmienna_tekstowa"].apply(typ_zmiennej_tekstowej)
 
-    bool_cols = [
-        "pearson_istotne_fdr_0_05",
-        "spearman_istotne_fdr_0_05",
-        "ten_sam_kierunek",
-        "pearson_silny_lub_bardzo_silny",
-        "spearman_silny_lub_bardzo_silny",
-    ]
-    for col in bool_cols:
-        if col in df.columns:
-            df[col] = normalizuj_bool(df[col])
+    if "typ_ekonomii" not in df.columns and "zmienna_ekonomiczna" in df.columns:
+        df["typ_ekonomii"] = df["zmienna_ekonomiczna"].apply(typ_zmiennej_ekonomicznej)
 
-    num_cols = [
-        "n_lat",
-        "pearson_r",
-        "pearson_p",
-        "pearson_p_fdr",
-        "spearman_rho",
-        "spearman_p",
-        "spearman_p_fdr",
-        "abs_pearson",
-        "abs_spearman",
-    ]
-    for col in num_cols:
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
+    if "największa_siła" not in df.columns and {"abs_pearson", "abs_spearman"}.issubset(df.columns):
+        df["największa_siła"] = df[["abs_pearson", "abs_spearman"]].max(axis=1)
 
-    if "abs_pearson" not in df.columns or df["abs_pearson"].isna().all():
-        df["abs_pearson"] = df["pearson_r"].abs()
-    if "abs_spearman" not in df.columns or df["abs_spearman"].isna().all():
-        df["abs_spearman"] = df["spearman_rho"].abs()
-
-    df["najwieksza_sila"] = df[["abs_pearson", "abs_spearman"]].max(axis=1)
-    df["typ_tekstowy"] = df["zmienna_tekstowa"].apply(typ_zmiennej_tekstowej)
-    df["typ_ekonomiczny"] = df["zmienna_ekonomiczna"].apply(typ_zmiennej_ekonomicznej)
-    df["zmienna_ekonomiczna_label"] = df["zmienna_ekonomiczna"].apply(etykieta_zmiennej)
-    df["zmienna_tekstowa_label"] = df["zmienna_tekstowa"].apply(etykieta_zmiennej)
-
-    df["status_statystyczny"] = df.apply(status_statystyczny, axis=1)
-    df["uzasadnienie_statystyczne"] = df.apply(uzasadnienie_statystyczne, axis=1)
-    df["uzasadnienie_merytoryczne"] = df.apply(uzasadnienie_merytoryczne, axis=1)
     return df
 
-
-def status_statystyczny(row: pd.Series) -> str:
-    pearson_ok = bool(row.get("pearson_istotne_fdr_0_05", False))
-    spearman_ok = bool(row.get("spearman_istotne_fdr_0_05", False))
-    same_dir = bool(row.get("ten_sam_kierunek", False))
-    p_strong = abs(row.get("pearson_r", np.nan)) >= 0.50
-    s_strong = abs(row.get("spearman_rho", np.nan)) >= 0.50
-    n = row.get("n_lat", np.nan)
-
-    if pearson_ok and spearman_ok and same_dir and p_strong and s_strong and n >= 10:
-        return "mocny statystycznie"
-    if (pearson_ok or spearman_ok) and same_dir and (p_strong or s_strong):
-        return "ciekawy, ale ostrożnie"
-    if n < 10 or not same_dir:
-        return "niestabilny / eksploracyjny"
-    return "słaby statystycznie"
-
-
-def uzasadnienie_statystyczne(row: pd.Series) -> str:
-    elementy = []
-    if bool(row.get("pearson_istotne_fdr_0_05", False)):
-        elementy.append("Pearson jest istotny po korekcie FDR")
-    else:
-        elementy.append("Pearson nie jest istotny po korekcie FDR")
-
-    if bool(row.get("spearman_istotne_fdr_0_05", False)):
-        elementy.append("Spearman jest istotny po korekcie FDR")
-    else:
-        elementy.append("Spearman nie jest istotny po korekcie FDR")
-
-    if bool(row.get("ten_sam_kierunek", False)):
-        elementy.append("obie metody wskazują ten sam kierunek zależności")
-    else:
-        elementy.append("Pearson i Spearman nie wskazują spójnego kierunku")
-
-    p_strength = klasyfikuj_sile(row.get("pearson_r", np.nan))
-    s_strength = klasyfikuj_sile(row.get("spearman_rho", np.nan))
-    elementy.append(f"siła Pearsona: {p_strength}, siła Spearmana: {s_strength}")
-
-    if row.get("poziom") == "per_dekada":
-        elementy.append("wynik per dekada należy traktować eksploracyjnie, bo liczba lat jest ograniczona")
-
-    return "; ".join(elementy) + "."
-
-
-def uzasadnienie_merytoryczne(row: pd.Series) -> str:
-    econ = str(row.get("zmienna_ekonomiczna", "")).lower()
-    text = str(row.get("zmienna_tekstowa", "")).lower()
-    gatunek = str(row.get("gatunek", "")).lower()
-    group = str(row.get("grupa_ekonomiczna", "")).lower()
-
-    if any(k in econ for k in ["ubóst", "ubost", "bezroboc"]):
-        if any(k in text for k in ["pienią", "pieniad", "praca", "bieda", "nierown", "nierówn", "smutek", "złość", "zlosc", "negatyw"]):
-            return (
-                "Połączenie jest merytorycznie uzasadnione, bo wskaźnik ekonomiczny dotyczy sytuacji materialnej, "
-                "a metryka tekstowa odnosi się do pracy, pieniędzy, trudności społecznych albo negatywnych emocji."
-            )
-
-    if any(k in econ for k in ["miejska", "urban"]):
-        if any(k in text for k in ["miasto", "getto", "ulica", "narkotyki", "przestep", "przestęp", "policja", "wiezienie", "więzienie", "przemoc"]):
-            return (
-                "Połączenie ma wysoką wartość interpretacyjną, bo urbanizacja może współwystępować z tematami miasta, "
-                "ulicy, przestępczości, policji i kontroli społecznej w tekstach."
-            )
-
-    if "hip" in gatunek and any(k in text for k in ["narkotyki", "przestep", "przestęp", "policja", "wiezienie", "więzienie", "miasto", "getto", "ulica", "war_on_drugs", "war on drugs"]):
-        return (
-            "Wynik jest merytorycznie istotny dla hip-hopu, ponieważ wybrana metryka tekstowa odnosi się do tematów "
-            "silnie osadzonych w historii gatunku i kontekście społecznym USA."
-        )
-
-    if any(k in econ for k in ["pkb", "gdp", "długość", "dlugosc", "niemowl", "life", "infant"]):
-        if any(k in text for k in ["radość", "radosc", "pozytyw", "miłość", "milosc", "zaskoczenie"]):
-            return (
-                "Wynik może być statystycznie silny, ale merytorycznie wymaga ostrożności. Taka para może odzwierciedlać "
-                "długookresową zmianę epoki, języka i gatunków muzycznych, a nie bezpośredni związek przyczynowy."
-            )
-
-    if row.get("poziom") == "per_dekada":
-        return (
-            "Wynik może wskazywać ciekawy trop dla konkretnej dekady, ale jego znaczenie merytoryczne jest ograniczone przez małą liczbę lat."
-        )
-
-    return (
-        "Interpretacja wymaga sprawdzenia kontekstu. Jeżeli para zmiennych nie ma jasnego związku teoretycznego, "
-        "wynik należy traktować jako eksploracyjny."
-    )
-
-
-def kierunek_opis(row: pd.Series) -> str:
-    r = row.get("spearman_rho", np.nan)
-    if pd.isna(r):
-        r = row.get("pearson_r", np.nan)
-    if pd.isna(r):
-        return "Brak danych o kierunku."
-    if r > 0:
-        return "Gdy wskaźnik ekonomiczny rośnie, metryka tekstowa zwykle również rośnie."
-    if r < 0:
-        return "Gdy wskaźnik ekonomiczny rośnie, metryka tekstowa zwykle spada."
-    return "Nie widać kierunku zależności."
-
-
-def znajdz_wiersze_trendu(trendy: pd.DataFrame, row: pd.Series) -> pd.DataFrame:
-    if trendy is None or len(trendy) == 0:
+@st.cache_data(show_spinner=False)
+def wczytaj_trendy():
+    if not os.path.exists(PLIK_TRENDY):
         return pd.DataFrame()
-    dane = trendy.copy()
 
-    # Najważniejsze filtry zgodne z tabelą korelacji.
-    for col in ["zakres_bazy", "grupa_ekonomiczna", "gatunek"]:
-        if col in dane.columns and col in row.index:
-            dane = dane[dane[col].astype(str) == str(row[col])]
+    df = pd.read_csv(PLIK_TRENDY)
+    df.columns = df.columns.astype(str).str.strip()
 
-    if row.get("poziom") == "per_dekada" and "dekada" in dane.columns:
-        dane = dane[dane["dekada"].astype(str) == str(row.get("dekada"))]
+    if "year" in df.columns and "rok" not in df.columns:
+        df = df.rename(columns={"year": "rok"})
 
-    return dane
+    if "rok" in df.columns:
+        df["rok"] = pd.to_numeric(df["rok"], errors="coerce")
+        df = df.dropna(subset=["rok"]).copy()
+        df["rok"] = df["rok"].astype(int)
 
+    if "dekada" not in df.columns and "rok" in df.columns:
+        df["dekada"] = df["rok"].apply(dekada_z_roku)
 
-def wczytaj_domyslny_excel() -> Optional[bytes]:
-    for candidate in [
-        "example_data/wielki_skan_korelacji_wszystko_ze_wszystkim.xlsx",
-        "wielki_skan_korelacji_wszystko_ze_wszystkim.xlsx",
-    ]:
-        if os.path.exists(candidate):
-            with open(candidate, "rb") as f:
-                return f.read()
-    return None
-
+    return df
 
 @st.cache_data(show_spinner=False)
-def load_excel(file_bytes: bytes, sheet_name: str = "wszystkie_korelacje") -> pd.DataFrame:
-    return pd.read_excel(io.BytesIO(file_bytes), sheet_name=sheet_name)
+def wczytaj_timeline():
+    if os.path.exists(PLIK_TIMELINE):
+        df = pd.read_csv(PLIK_TIMELINE)
+        df.columns = df.columns.astype(str).str.strip()
+    else:
+        df = pd.DataFrame({
+            "dekada": ["1960s", "1970s", "1980s", "1990s", "2000s", "2010s"],
+            "start": [1960, 1970, 1980, 1990, 2000, 2010],
+            "end": [1969, 1979, 1989, 1999, 2009, 2019],
+            "kontekst": [
+                "Ruch praw obywatelskich, wojna w Wietnamie, kontrkultura.",
+                "Stagflacja, kryzysy paliwowe, disco, soul i funk.",
+                "Reaganomics, War on Drugs, MTV, początki komercyjnego hip-hopu.",
+                "Mainstreamizacja hip-hopu, debaty o przestępczości, welfare reform.",
+                "9/11, War on Terror, kryzys finansowy 2008, cyfryzacja muzyki.",
+                "Streaming, Black Lives Matter, trap, nierówności po kryzysie finansowym."
+            ]
+        })
 
+    if "start" not in df.columns:
+        df["start"] = df["dekada"].astype(str).str[:4].astype(int)
 
-@st.cache_data(show_spinner=False)
-def load_trends_csv(file_bytes: bytes) -> pd.DataFrame:
-    return pd.read_csv(io.BytesIO(file_bytes))
+    if "end" not in df.columns:
+        df["end"] = df["start"] + 9
 
+    return df
 
-# ------------------------------------------------------------
-# SIDEBAR: WCZYTYWANIE DANYCH
-# ------------------------------------------------------------
+def filtruj(df, kol, wartosci):
+    if kol in df.columns and wartosci:
+        return df[df[kol].astype(str).isin([str(w) for w in wartosci])].copy()
+    return df
 
-st.title("Eksplorator korelacji: ekonomia × teksty piosenek")
-st.caption("Narzędzie do eksploracji korelacji między wskaźnikami ekonomiczno-społecznymi a metrykami tekstów piosenek Billboard 1960–2019.")
+def znajdz_korelacje(df, filtry, eko, tekst):
+    if df.empty:
+        return None
 
-with st.sidebar:
-    st.header("Dane")
-    uploaded_excel = st.file_uploader(
-        "Excel z wynikami korelacji",
-        type=["xlsx"],
-        help="Najlepiej: wielki_skan_korelacji_wszystko_ze_wszystkim.xlsx",
+    tmp = df.copy()
+    for kol, wartosci in filtry.items():
+        if kol in tmp.columns and wartosci:
+            tmp = tmp[tmp[kol].astype(str).isin([str(w) for w in wartosci])]
+
+    if "zmienna_ekonomiczna" in tmp.columns:
+        tmp = tmp[tmp["zmienna_ekonomiczna"].astype(str) == str(eko)]
+    if "zmienna_tekstowa" in tmp.columns:
+        tmp = tmp[tmp["zmienna_tekstowa"].astype(str) == str(tekst)]
+
+    if tmp.empty:
+        return None
+
+    if "największa_siła" in tmp.columns:
+        tmp = tmp.sort_values("największa_siła", ascending=False)
+
+    return tmp.iloc[0].to_dict()
+
+def przygotuj_dane_trendu(df, zmienne, tryb):
+    out = df[["rok"] + [z for z in zmienne if z in df.columns]].copy()
+    for z in zmienne:
+        if z not in out.columns:
+            continue
+        if tryb == "z-score":
+            out[z] = z_score(out[z])
+        else:
+            out[z] = pd.to_numeric(out[z], errors="coerce")
+    return out
+
+def rysuj_wykres_trendu(df, zmienne, timeline, tryb):
+    fig = go.Figure()
+
+    # Tło dekad + opisy na wykresie
+    y_min = -2.5
+    y_max = 2.5
+
+    if tryb != "z-score":
+        values = []
+        for z in zmienne:
+            if z in df.columns:
+                values.extend(pd.to_numeric(df[z], errors="coerce").dropna().tolist())
+        if values:
+            y_min = min(values)
+            y_max = max(values)
+            padding = (y_max - y_min) * 0.12 if y_max != y_min else 1
+            y_min -= padding
+            y_max += padding
+
+    for i, row in timeline.iterrows():
+        start = int(row["start"])
+        end = int(row["end"])
+        dekada = str(row["dekada"])
+        kontekst = str(row.get("kontekst", ""))
+
+        if start > df["rok"].max() or end < df["rok"].min():
+            continue
+
+        fig.add_vrect(
+            x0=start,
+            x1=end,
+            fillcolor="LightGray",
+            opacity=0.10 if i % 2 == 0 else 0.18,
+            line_width=0,
+            layer="below"
+        )
+
+        fig.add_annotation(
+            x=start + 4.5,
+            y=y_max,
+            text=f"<b>{dekada}</b><br>{kontekst}",
+            showarrow=False,
+            yanchor="top",
+            align="center",
+            font=dict(size=10, color="rgba(60,60,60,0.85)"),
+            bgcolor="rgba(255,255,255,0.65)",
+            bordercolor="rgba(200,200,200,0.4)",
+            borderwidth=1,
+        )
+
+    for z in zmienne:
+        if z not in df.columns:
+            continue
+        fig.add_trace(
+            go.Scatter(
+                x=df["rok"],
+                y=df[z],
+                mode="lines+markers",
+                name=ladna_nazwa(z),
+                hovertemplate="Rok: %{x}<br>Wartość: %{y:.3f}<extra></extra>"
+            )
+        )
+
+    if tryb == "z-score":
+        fig.add_hline(y=0, line_dash="dash", line_color="gray")
+
+    fig.update_layout(
+        height=700,
+        margin=dict(l=30, r=30, t=80, b=45),
+        title="Trend przez lata z kontekstem historycznym",
+        xaxis_title="Rok",
+        yaxis_title="Wartość standaryzowana, z-score" if tryb == "z-score" else "Wartość oryginalna",
+        hovermode="x unified",
+        legend_title="Zmienna",
     )
 
-    sheet_name = st.selectbox(
-        "Arkusz z korelacjami",
-        ["wszystkie_korelacje", "final_2x_true_silne", "top_100", "calosc_okresu", "per_dekada", "top_gatunki_osobno"],
-        index=0,
+    fig.update_xaxes(rangeslider_visible=True)
+    return fig
+
+# =========================================================
+# UI
+# =========================================================
+
+st.title("Trendy Billboard 1960–2019")
+st.caption("Aplikacja czyta dane automatycznie z plików dodanych do repozytorium. Nie trzeba nic wgrywać w panelu aplikacji.")
+
+df_kor = wczytaj_korelacje()
+df_trendy = wczytaj_trendy()
+timeline = wczytaj_timeline()
+
+braki = []
+if df_kor.empty:
+    braki.append(f"`{PLIK_KORELACJE}`")
+if df_trendy.empty:
+    braki.append(f"`{PLIK_TRENDY}`")
+
+if braki:
+    st.error("Brakuje plików danych w repozytorium: " + ", ".join(braki))
+    st.write(
+        "Dodaj brakujące pliki do wskazanych ścieżek na GitHubie i zredeployuj aplikację. "
+        "Aplikacja nie używa uploadu plików w interfejsie."
     )
-
-    uploaded_trends = st.file_uploader(
-        "Opcjonalnie: CSV z danymi rocznymi do wykresów trendu",
-        type=["csv"],
-        help="Plik generowany przez export_dane_do_apki.py. Bez niego aplikacja pokaże ranking, heatmapę i ocenę wyników, ale nie pełne trendy.",
-    )
-
-# Wczytanie Excela
-if uploaded_excel is not None:
-    excel_bytes = uploaded_excel.read()
-else:
-    excel_bytes = wczytaj_domyslny_excel()
-
-if excel_bytes is None:
-    st.info("Wgraj plik Excel z korelacjami, żeby rozpocząć analizę.")
     st.stop()
-
-try:
-    korelacje = przygotuj_korelacje(load_excel(excel_bytes, sheet_name=sheet_name))
-except Exception as e:
-    st.error(f"Nie udało się wczytać arkusza `{sheet_name}`. Szczegóły: {e}")
-    st.stop()
-
-# Wczytanie trendów
-trendy = None
-if uploaded_trends is not None:
-    try:
-        trendy = load_trends_csv(uploaded_trends.read())
-        trendy.columns = trendy.columns.astype(str).str.strip()
-    except Exception as e:
-        st.warning(f"Nie udało się wczytać CSV z trendami: {e}")
-
-# ------------------------------------------------------------
-# FILTRY
-# ------------------------------------------------------------
 
 with st.sidebar:
     st.header("Filtry")
 
-    poziomy = sorted(korelacje["poziom"].dropna().astype(str).unique().tolist())
-    zakresy = sorted(korelacje["zakres_bazy"].dropna().astype(str).unique().tolist())
-    grupy = sorted(korelacje["grupa_ekonomiczna"].dropna().astype(str).unique().tolist())
-    gatunki = sorted(korelacje["gatunek"].dropna().astype(str).unique().tolist())
-    dekady = sorted(korelacje["dekada"].dropna().astype(str).unique().tolist())
+    def opcje(kol):
+        if kol not in df_kor.columns:
+            return []
+        return sorted([str(x) for x in df_kor[kol].dropna().unique()])
 
-    wybrane_poziomy = st.multiselect("Poziom analizy", poziomy, default=poziomy)
-    wybrane_zakresy = st.multiselect("Zakres bazy", zakresy, default=zakresy)
-    wybrane_grupy = st.multiselect("Grupa ekonomiczna", grupy, default=grupy)
-    wybrane_gatunki = st.multiselect("Gatunek", gatunki, default=gatunki)
-    wybrane_dekady = st.multiselect("Dekada", dekady, default=dekady)
+    poziom_default = [x for x in ["całość_okresu"] if x in opcje("poziom")]
+    zakres_default = [x for x in ["wszystkie_gatunki_razem"] if x in opcje("zakres_bazy")]
+    dekada_default = [x for x in ["całość"] if x in opcje("dekada")]
 
-    typy_eko = sorted(korelacje["typ_ekonomiczny"].dropna().unique().tolist())
-    typy_txt = sorted(korelacje["typ_tekstowy"].dropna().unique().tolist())
-    wybrane_typy_eko = st.multiselect("Typ czynnika ekonomicznego", typy_eko, default=typy_eko)
-    wybrane_typy_txt = st.multiselect("Typ metryki tekstowej", typy_txt, default=typy_txt)
+    poziom = st.multiselect("Poziom czasu", opcje("poziom"), default=poziom_default)
+    zakres = st.multiselect("Zakres bazy", opcje("zakres_bazy"), default=zakres_default)
+    grupa = st.multiselect("Grupa ekonomiczna / rasa", opcje("grupa_ekonomiczna"), default=[])
+    gatunek = st.multiselect("Gatunek", opcje("gatunek"), default=[])
+    dekada = st.multiselect("Dekada", opcje("dekada"), default=dekada_default)
 
-    st.header("Jakość wyniku")
-    tylko_pearson_true = st.checkbox("Pearson istotny po FDR", value=False)
-    tylko_spearman_true = st.checkbox("Spearman istotny po FDR", value=False)
-    tylko_2x_true = st.checkbox("Pearson i Spearman istotne po FDR", value=True)
-    tylko_ten_sam_kierunek = st.checkbox("Pearson i Spearman mają ten sam kierunek", value=True)
-    prog_sily = st.slider("Minimalna siła korelacji", 0.0, 1.0, 0.50, 0.05)
-    min_n = st.slider("Minimalna liczba lat", 3, 60, 10, 1)
+    typ_eko = st.multiselect("Typ czynnika ekonomicznego", opcje("typ_ekonomii"), default=[])
+    typ_txt = st.multiselect("Typ metryki tekstowej", opcje("typ_tekstu"), default=[])
 
-    metryka_rankingu = st.radio("Metryka rankingu", ["najwieksza_sila", "abs_spearman", "abs_pearson"], index=0)
+    st.divider()
+    st.header("Jakość")
+    tylko_2x_true = st.checkbox("Tylko Pearson TRUE i Spearman TRUE po FDR", value=False)
+    tylko_silne = st.checkbox("Tylko silne i bardzo silne", value=False)
+    tylko_ten_sam_kierunek = st.checkbox("Tylko ten sam kierunek Pearsona i Spearmana", value=True)
 
-# Filtrowanie
-f = korelacje.copy()
-f = f[f["poziom"].astype(str).isin(wybrane_poziomy)]
-f = f[f["zakres_bazy"].astype(str).isin(wybrane_zakresy)]
-f = f[f["grupa_ekonomiczna"].astype(str).isin(wybrane_grupy)]
-f = f[f["gatunek"].astype(str).isin(wybrane_gatunki)]
-f = f[f["dekada"].astype(str).isin(wybrane_dekady)]
-f = f[f["typ_ekonomiczny"].isin(wybrane_typy_eko)]
-f = f[f["typ_tekstowy"].isin(wybrane_typy_txt)]
-f = f[f["n_lat"].fillna(0) >= min_n]
+df_f = df_kor.copy()
+df_f = filtruj(df_f, "poziom", poziom)
+df_f = filtruj(df_f, "zakres_bazy", zakres)
+df_f = filtruj(df_f, "grupa_ekonomiczna", grupa)
+df_f = filtruj(df_f, "gatunek", gatunek)
+df_f = filtruj(df_f, "dekada", dekada)
+df_f = filtruj(df_f, "typ_ekonomii", typ_eko)
+df_f = filtruj(df_f, "typ_tekstu", typ_txt)
 
 if tylko_2x_true:
-    f = f[(f["pearson_istotne_fdr_0_05"]) & (f["spearman_istotne_fdr_0_05"])]
+    if "pearson_istotne_fdr_0_05" in df_f.columns:
+        df_f = df_f[df_f["pearson_istotne_fdr_0_05"] == True]
+    if "spearman_istotne_fdr_0_05" in df_f.columns:
+        df_f = df_f[df_f["spearman_istotne_fdr_0_05"] == True]
+
+if tylko_silne and {"abs_pearson", "abs_spearman"}.issubset(df_f.columns):
+    df_f = df_f[(df_f["abs_pearson"] >= 0.50) & (df_f["abs_spearman"] >= 0.50)]
+
+if tylko_ten_sam_kierunek and "ten_sam_kierunek" in df_f.columns:
+    df_f = df_f[df_f["ten_sam_kierunek"] == True]
+
+if "największa_siła" in df_f.columns:
+    df_f = df_f.sort_values("największa_siła", ascending=False)
+
+m1, m2, m3 = st.columns(3)
+m1.metric("Wyniki po filtrach", len(df_f))
+if len(df_f) and "największa_siła" in df_f.columns:
+    m2.metric("Najmocniejsza korelacja", f"{df_f['największa_siła'].max():.2f}")
 else:
-    if tylko_pearson_true:
-        f = f[f["pearson_istotne_fdr_0_05"]]
-    if tylko_spearman_true:
-        f = f[f["spearman_istotne_fdr_0_05"]]
+    m2.metric("Najmocniejsza korelacja", "brak")
+m3.metric("Liczba lat w trendach", df_trendy["rok"].nunique())
 
-if tylko_ten_sam_kierunek:
-    f = f[f["ten_sam_kierunek"]]
+tab_trend, tab_ranking = st.tabs(["Trend + oś czasu", "Ranking korelacji"])
 
-f = f[(f["abs_pearson"] >= prog_sily) | (f["abs_spearman"] >= prog_sily)]
-f = f.sort_values(metryka_rankingu, ascending=False).reset_index(drop=True)
+with tab_trend:
+    if df_f.empty:
+        st.warning("Brak wyników po aktualnych filtrach.")
+    else:
+        c1, c2 = st.columns(2)
 
-# ------------------------------------------------------------
-# GÓRNE METRYKI
-# ------------------------------------------------------------
+        eko_options = sorted(df_f["zmienna_ekonomiczna"].dropna().astype(str).unique())
+        txt_options = sorted(df_f["zmienna_tekstowa"].dropna().astype(str).unique())
 
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("Wyniki po filtrach", len(f))
-m2.metric("Wyniki mocne statystycznie", int((f["status_statystyczny"] == "mocny statystycznie").sum()))
-m3.metric("Średnia największa siła", f["najwieksza_sila"].mean().round(3) if len(f) else 0)
-m4.metric("Maksymalna korelacja", f["najwieksza_sila"].max().round(3) if len(f) else 0)
+        with c1:
+            wybrane_eko = st.multiselect(
+                "Czynniki ekonomiczne",
+                eko_options,
+                default=eko_options[:1] if eko_options else []
+            )
 
-if len(f) == 0:
-    st.warning("Brak wyników po zastosowaniu filtrów. Poluzuj próg siły korelacji, istotność FDR albo minimalną liczbę lat.")
-    st.stop()
+        with c2:
+            wybrane_txt = st.multiselect(
+                "Metryki tekstowe",
+                txt_options,
+                default=txt_options[:1] if txt_options else []
+            )
 
-# ------------------------------------------------------------
-# UKŁAD GŁÓWNY
-# ------------------------------------------------------------
+        zmienne = wybrane_eko + wybrane_txt
 
-tab_ranking, tab_matrix, tab_detail, tab_timeline = st.tabs(
-    ["Ranking wyników", "Macierz korelacji", "Szczegóły wybranej pary", "Kontekst historyczny"]
-)
+        if len(zmienne) > 4:
+            st.warning(
+                "Wybrano więcej niż 4 zmienne. Wykres będzie działał, ale może być mniej czytelny. "
+                "Do wielu zmiennych użyj rankingu, a na wykresie zostaw najważniejsze 2–4 serie."
+            )
 
-# ------------------------------------------------------------
-# TAB 1: RANKING
-# ------------------------------------------------------------
+        tryb = st.radio(
+            "Tryb wykresu",
+            ["z-score", "wartości oryginalne"],
+            horizontal=True,
+            help="Z-score pozwala porównywać zmienne o różnych skalach na jednym wykresie."
+        )
+
+        brakujace = [z for z in zmienne if z not in df_trendy.columns]
+        if brakujace:
+            st.error("Tych kolumn nie ma w pliku trendów: " + ", ".join(brakujace))
+        elif not zmienne:
+            st.info("Wybierz zmienne do wykresu.")
+        else:
+            dane_wykres = przygotuj_dane_trendu(df_trendy, zmienne, tryb)
+            fig = rysuj_wykres_trendu(dane_wykres, zmienne, timeline, tryb)
+            st.plotly_chart(fig, use_container_width=True)
+
+        st.subheader("Czy tę kombinację można bezpiecznie porównywać?")
+
+        filtry_do_pary = {
+            "poziom": poziom,
+            "zakres_bazy": zakres,
+            "grupa_ekonomiczna": grupa,
+            "gatunek": gatunek,
+            "dekada": dekada,
+        }
+
+        if len(wybrane_eko) == 1 and len(wybrane_txt) == 1:
+            row = znajdz_korelacje(df_kor, filtry_do_pary, wybrane_eko[0], wybrane_txt[0])
+            ocena = opis_korelacji(row)
+
+            if ocena["typ"] == "dobry":
+                st.success(ocena["status"])
+            elif ocena["typ"] == "sredni":
+                st.warning(ocena["status"])
+            elif ocena["typ"] == "slaby":
+                st.error(ocena["status"])
+            else:
+                st.info(ocena["status"])
+
+            st.write(ocena["opis"])
+
+            if row:
+                s1, s2, s3, s4 = st.columns(4)
+                s1.metric("Pearson r", f"{row.get('pearson_r', np.nan):.2f}")
+                s2.metric("Pearson FDR", formatuj_p(row.get("pearson_p_fdr", np.nan)))
+                s3.metric("Spearman rho", f"{row.get('spearman_rho', np.nan):.2f}")
+                s4.metric("Spearman FDR", formatuj_p(row.get("spearman_p_fdr", np.nan)))
+
+        elif len(wybrane_eko) > 0 and len(wybrane_txt) > 0:
+            st.info(
+                "Wybrano wiele zmiennych. Aplikacja pokazuje wspólny trend, ale bezpieczeństwo porównania "
+                "ocenia tylko dla jednej pary: jeden czynnik ekonomiczny + jedna metryka tekstowa."
+            )
+        else:
+            st.info("Wybierz jedną parę zmiennych, żeby zobaczyć ocenę porównania.")
 
 with tab_ranking:
     st.subheader("Ranking korelacji po filtrach")
-    st.write(
-        "Tabela pokazuje pary zmiennych spełniające aktualne filtry. Przy wielu wybranych czynnikach aplikacja tworzy wszystkie pary ekonomia × tekst i porządkuje je według siły korelacji."
-    )
 
-    pokaz = f.copy()
-    pokaz["para"] = pokaz["zmienna_ekonomiczna_label"] + " ↔ " + pokaz["zmienna_tekstowa_label"]
-    kolumny_pokaz = [
-        "poziom",
-        "zakres_bazy",
-        "grupa_ekonomiczna",
-        "gatunek",
-        "dekada",
-        "para",
-        "n_lat",
-        "pearson_r",
-        "pearson_p_fdr",
-        "spearman_rho",
-        "spearman_p_fdr",
-        "ten_sam_kierunek",
-        "status_statystyczny",
-        "typ_ekonomiczny",
-        "typ_tekstowy",
-    ]
-    st.dataframe(
-        pokaz[kolumny_pokaz].head(500),
-        use_container_width=True,
-        hide_index=True,
-    )
-
-    csv = pokaz.to_csv(index=False).encode("utf-8-sig")
-    st.download_button(
-        "Pobierz przefiltrowane wyniki CSV",
-        data=csv,
-        file_name="przefiltrowane_korelacje.csv",
-        mime="text/csv",
-    )
-
-# ------------------------------------------------------------
-# TAB 2: MACIERZ
-# ------------------------------------------------------------
-
-with tab_matrix:
-    st.subheader("Macierz korelacji dla aktualnego wyboru")
-    st.write("Macierz jest najlepszym widokiem, gdy wybierasz wiele czynników naraz. Kliknięcie konkretnej pary analizuj w zakładce szczegółów.")
-
-    metric = st.selectbox("Wartość w macierzy", ["spearman_rho", "pearson_r", "najwieksza_sila"], index=0)
-    top_n_matrix = st.slider("Maksymalna liczba par w macierzy", 5, 60, 30, 5)
-
-    matrix_data = f.head(top_n_matrix).copy()
-    matrix_data["ekonomia"] = matrix_data["zmienna_ekonomiczna_label"]
-    matrix_data["tekst"] = matrix_data["zmienna_tekstowa_label"]
-
-    pivot = matrix_data.pivot_table(
-        index="ekonomia",
-        columns="tekst",
-        values=metric,
-        aggfunc="mean",
-    )
-
-    fig = px.imshow(
-        pivot,
-        color_continuous_scale="RdBu_r",
-        zmin=-1 if metric != "najwieksza_sila" else 0,
-        zmax=1,
-        aspect="auto",
-        labels={"color": metric},
-        title="Macierz korelacji dla wybranych filtrów",
-    )
-    fig.update_layout(height=650, margin=dict(l=20, r=20, t=60, b=20))
-    st.plotly_chart(fig, use_container_width=True)
-
-# ------------------------------------------------------------
-# TAB 3: SZCZEGÓŁY
-# ------------------------------------------------------------
-
-with tab_detail:
-    st.subheader("Szczegóły wybranej pary")
-
-    selectable = f.copy()
-    selectable["label"] = selectable.apply(
-        lambda r: f"{r['poziom']} | {r['zakres_bazy']} | {r['grupa_ekonomiczna']} | {r['gatunek']} | {r['dekada']} | {r['zmienna_ekonomiczna_label']} ↔ {r['zmienna_tekstowa_label']}",
-        axis=1,
-    )
-
-    selected_label = st.selectbox("Wybierz parę do interpretacji", selectable["label"].tolist())
-    row = selectable[selectable["label"] == selected_label].iloc[0]
-
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Pearson r", f"{row['pearson_r']:.3f}", f"FDR {formatuj_p(row['pearson_p_fdr'])}")
-    c2.metric("Spearman rho", f"{row['spearman_rho']:.3f}", f"FDR {formatuj_p(row['spearman_p_fdr'])}")
-    c3.metric("Liczba lat", int(row["n_lat"]))
-    c4.metric("Status", row["status_statystyczny"])
-
-    st.markdown("### Interpretacja")
-    st.write(kierunek_opis(row))
-
-    with st.expander("Uzasadnienie statystyczne", expanded=True):
-        st.write(row["uzasadnienie_statystyczne"])
-
-    with st.expander("Uzasadnienie merytoryczne", expanded=True):
-        st.write(row["uzasadnienie_merytoryczne"])
-
-    st.caption("Korelacja oznacza współzmienność. Nie jest dowodem wpływu jednej zmiennej na drugą.")
-
-    # Wykres trendu, jeśli są dane roczne
-    if trendy is not None and len(trendy) > 0:
-        trend_rows = znajdz_wiersze_trendu(trendy, row)
-        x = row["zmienna_ekonomiczna"]
-        y = row["zmienna_tekstowa"]
-
-        if len(trend_rows) > 0 and x in trend_rows.columns and y in trend_rows.columns:
-            st.markdown("### Trend roczny")
-            tryb = st.radio("Sposób prezentacji trendu", ["dwie osie z-score", "dwa osobne panele", "scatterplot"], horizontal=True)
-            plot_df = trend_rows[["rok", "dekada", x, y]].dropna().copy()
-
-            if tryb == "dwie osie z-score":
-                plot_df[etykieta_zmiennej(x)] = z_score(plot_df[x])
-                plot_df[etykieta_zmiennej(y)] = z_score(plot_df[y])
-                long = plot_df.melt(
-                    id_vars=["rok", "dekada"],
-                    value_vars=[etykieta_zmiennej(x), etykieta_zmiennej(y)],
-                    var_name="zmienna",
-                    value_name="z-score",
-                )
-                fig = px.line(
-                    long,
-                    x="rok",
-                    y="z-score",
-                    color="zmienna",
-                    markers=True,
-                    title=f"Trend: {etykieta_zmiennej(x)} ↔ {etykieta_zmiennej(y)}",
-                )
-                fig.add_hline(y=0, line_dash="dash", line_color="gray")
-                fig.update_xaxes(rangeslider_visible=True)
-                fig.update_layout(height=550)
-                st.plotly_chart(fig, use_container_width=True)
-
-            elif tryb == "dwa osobne panele":
-                fig = go.Figure()
-                fig.add_trace(go.Scatter(x=plot_df["rok"], y=plot_df[x], mode="lines+markers", name=etykieta_zmiennej(x), yaxis="y1"))
-                fig.add_trace(go.Scatter(x=plot_df["rok"], y=plot_df[y], mode="lines+markers", name=etykieta_zmiennej(y), yaxis="y2"))
-                fig.update_layout(
-                    title=f"Trend roczny z osobnymi skalami: {etykieta_zmiennej(x)} i {etykieta_zmiennej(y)}",
-                    xaxis=dict(title="Rok", rangeslider=dict(visible=True)),
-                    yaxis=dict(title=etykieta_zmiennej(x)),
-                    yaxis2=dict(title=etykieta_zmiennej(y), overlaying="y", side="right"),
-                    height=550,
-                )
-                st.plotly_chart(fig, use_container_width=True)
-
-            else:
-                fig = px.scatter(
-                    plot_df,
-                    x=x,
-                    y=y,
-                    hover_data=["rok", "dekada"],
-                    trendline="ols",
-                    title=f"Relacja punktowa: {etykieta_zmiennej(x)} ↔ {etykieta_zmiennej(y)}",
-                    labels={x: etykieta_zmiennej(x), y: etykieta_zmiennej(y)},
-                )
-                fig.update_layout(height=550)
-                st.plotly_chart(fig, use_container_width=True)
-        else:
-            st.info("Nie znaleziono danych rocznych dla tej pary. Wgraj CSV trendów albo sprawdź, czy plik trendów ma zgodne kolumny.")
+    if df_f.empty:
+        st.warning("Brak wyników.")
     else:
-        st.info("Wgraj CSV z danymi rocznymi, żeby zobaczyć wykres trendu i scatterplot.")
+        tmp = df_f.copy()
+        tmp["opis"] = tmp["zmienna_ekonomiczna"].apply(ladna_nazwa) + " ↔ " + tmp["zmienna_tekstowa"].apply(ladna_nazwa)
 
-# ------------------------------------------------------------
-# TAB 4: TIMELINE
-# ------------------------------------------------------------
+        fig_rank = px.bar(
+            tmp.head(25).sort_values("największa_siła") if "największa_siła" in tmp.columns else tmp.head(25),
+            x="największa_siła" if "największa_siła" in tmp.columns else "abs_pearson",
+            y="opis",
+            orientation="h",
+            title="Najmocniejsze korelacje po aktualnych filtrach"
+        )
+        fig_rank.update_layout(height=680, yaxis_title="", xaxis_title="Siła korelacji")
+        st.plotly_chart(fig_rank, use_container_width=True)
 
-with tab_timeline:
-    st.subheader("Kontekst historyczny według dekad")
-    st.write(
-        "Ta oś czasu pomaga interpretować korelacje jako element szerszych przemian społecznych, historycznych i gatunkowych."
-    )
+        kolumny = [
+            c for c in [
+                "poziom", "zakres_bazy", "grupa_ekonomiczna", "gatunek", "dekada",
+                "zmienna_ekonomiczna", "zmienna_tekstowa", "n_lat",
+                "pearson_r", "pearson_p_fdr", "pearson_istotne_fdr_0_05",
+                "spearman_rho", "spearman_p_fdr", "spearman_istotne_fdr_0_05",
+                "ten_sam_kierunek", "największa_siła"
+            ]
+            if c in tmp.columns
+        ]
 
-    for _, r in KONTEKST_DEKAD.iterrows():
-        with st.expander(r["dekada"], expanded=False):
-            st.markdown(f"**Kontekst historyczny:** {r['kontekst_historyczny']}")
-            st.markdown(f"**Kontekst muzyczny:** {r['kontekst_muzyczny']}")
+        st.dataframe(tmp[kolumny].head(500), use_container_width=True, height=520)
 
-    st.markdown("### Jak używać kontekstu")
-    st.write(
-        "Jeżeli wynik dotyczy całego okresu, kontekst dekad pomaga sprawdzić, czy korelacja nie jest głównie efektem czasu. "
-        "Jeżeli wynik dotyczy jednego gatunku, np. hip-hopu, warto zestawić go z momentem wejścia tego gatunku do mainstreamu. "
-        "Wyniki per dekada należy traktować jako eksploracyjne, szczególnie gdy liczba lat jest mała."
-    )
+st.divider()
+st.caption(
+    "Uwaga: korelacja nie oznacza przyczynowości. Wyniki per dekada są eksploracyjne, "
+    "bo opierają się na mniejszej liczbie punktów czasowych."
+)
